@@ -142,20 +142,22 @@ class Local:
     with ``threads`` and ``precision``), the rest with PyTorch. ``yomi`` and ``words`` are chibi-yomi's checkpoint
     folder and English word dictionary, which read the texts."""
 
-    def __init__(self, yomi, words, log=print, device="cpu", teacher="speech.cpp", threads=None, precision="f32"):
+    def __init__(self, yomi, words, log=print, device="cpu", teacher="speech.cpp", threads=None, precision="f32", url=None):
+        from .teacher import ENGINE_URL
         self.yomi, self.words, self.log, self.device = Path(yomi), Path(words), log, device
-        self.teacher, self.threads, self.precision = teacher, threads, precision
+        self.teacher, self.threads, self.precision, self.url = teacher, threads, precision, url or ENGINE_URL
 
     def make_voice(self, references, folder):
         from .teacher import make_voice
-        voice = Path(folder) / "voice.gguf"
+        # The engine's voice file is the recording itself.
+        voice = Path(folder) / ("voice.wav" if self.teacher == "irodori-engine" else "voice.gguf")
         if not voice.exists():
             make_voice(references, voice, self.teacher)
         return voice
 
     def speak(self, jobs, voice_files, folder):
         from .teacher import speak
-        return speak(jobs, voice_files, folder, self.log, self.teacher, self.threads, self.precision)
+        return speak(jobs, voice_files, folder, self.log, self.teacher, self.threads, self.precision, self.url)
 
     def check(self, manifest, output):
         from .align import PhoneRecognizer
@@ -179,8 +181,11 @@ class Local:
                 self.log(f"features: {split}")
                 prepare(folder / f"manifest.{split}.jsonl", folder / "features", split, config)
         if not (folder / "annotations" / "summary.json").exists():
-            annotate(folder / "features", folder / "annotations", config, reader(self.yomi, self.words, self.device), self.words,
-                     self.device, self.log)
+            # As check() does: the phoneme recogniser that aligns the clips runs on the GPU when there is one.
+            from ..train import default_device
+            device = default_device() if self.device == "cpu" else self.device
+            annotate(folder / "features", folder / "annotations", config, reader(self.yomi, self.words, device), self.words,
+                     device, self.log)
         return folder / "annotations"
 
     def train(self, run, annotations, config, steps, init_from, identity):

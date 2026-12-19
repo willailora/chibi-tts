@@ -28,7 +28,11 @@ CPU_STEPS = 4
 # irodori-cpu's precisions of the DiT and the codec. On 20 sentences on a 4-vCPU AMD EPYC 9B45 capped at 1.5 CPUs
 # (irodori-cpu's README, 2026-12-13) int8 spoke 5.5 seconds a second and f32 2.0, with a CER of 1.24% against 1.74%.
 PRECISIONS = ("f32", "bf16", "int8")
-TEACHERS = ("speech.cpp", "irodori-cpu")
+TEACHERS = ("speech.cpp", "irodori-cpu", "irodori-engine")
+# irodori-engine: an Irodori-TTS engine that answers VOICEVOX's HTTP API with the irodori_* fields (/synthesis with
+# irodori_text, irodori_seed and irodori_reference_audio), such as one running Irodori-TTS v5 on this computer's GPU.
+# Its voice file is a copy of the recording, which goes with every request.
+ENGINE_URL = "http://127.0.0.1:50022"
 PEAK = 0.95
 INSTALL = ("chibi-tts runs the teacher with speech.cpp, which is not installed. Install it with\n"
            "  curl -fsSL https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.sh | sh\n"
@@ -123,9 +127,63 @@ class Worker:
         self.close()
 
 
+class EngineWorker:
+    """An Irodori-TTS HTTP engine (``ENGINE_URL``) behind the interface of ``Worker``: ``request`` sends one
+    synthesis and gives back its samples and an ``end`` message as the workers do."""
+
+    def __init__(self, url, voice_files):
+        import urllib.request
+        self.url = url.rstrip("/")
+        self.name = "irodori-engine"
+        with urllib.request.urlopen(f"{self.url}/version", timeout=30) as answer:
+            self.version = json.loads(answer.read().decode("utf-8"))
+        # The engine's first style: the voice comes from irodori_reference_audio, whatever the style.
+        with urllib.request.urlopen(f"{self.url}/speakers", timeout=30) as answer:
+            styles = [style["id"] for speaker in json.loads(answer.read().decode("utf-8")) for style in speaker.get("styles", [])]
+        if not styles:
+            raise SystemExit(f"{self.url}/speakers lists no style")
+        self.speaker = int(styles[0])
+        self.references = {name: {"dataUrl": "data:audio/wav;base64," + base64.b64encode(Path(path).read_bytes()).decode("ascii"),
+                                  "name": Path(path).name} for name, path in voice_files.items()}
+        self.sample_rate = None
+        self.count = 0
+
+    def request(self, message):
+        import io
+        import urllib.request
+        import numpy as np
+        import soundfile as sf
+        self.count += 1
+        body = {"irodori_text": message["text"], "irodori_seed": int(message["seed"]),
+                "irodori_reference_audio": self.references[message["voice"]]}
+        request = urllib.request.Request(f"{self.url}/synthesis?speaker={self.speaker}", data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=300) as answer:
+            audio, rate = sf.read(io.BytesIO(answer.read()), dtype="float32")
+        if audio.ndim == 2:
+            audio = audio.mean(axis=1)
+        self.sample_rate = rate
+        return np.ascontiguousarray(audio, dtype=np.float32), {"type": "end", "stop": "complete", "samples": len(audio)}
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
 def make_voice(references, output, teacher="speech.cpp"):
     """The teacher's voice file from one or more recordings of the voice."""
     Path(output).parent.mkdir(parents=True, exist_ok=True)
+    if teacher == "irodori-engine":
+        # The engine takes the recording itself with each request; it reads one.
+        if len(references) != 1:
+            raise SystemExit("--teacher irodori-engine takes one --reference")
+        shutil.copyfile(references[0], output)
+        return
     if teacher == "irodori-cpu":
         # The model the teacher runs gives the codec's encoder, so no second file is fetched for it.
         command = [irodori_cpu(), "voice", "--model", CPU_TEACHER]
@@ -143,10 +201,10 @@ def to_24k(samples, rate):
     return audio * (PEAK / peak) if peak > 0 else audio
 
 
-def speak(jobs, voice_files, folder, log=print, teacher="speech.cpp", threads=None, precision="f32"):
+def speak(jobs, voice_files, folder, log=print, teacher="speech.cpp", threads=None, precision="f32", url=ENGINE_URL):
     """Speak ``jobs`` (rows of ``teacher_jobs``) into ``folder`` with ``teacher`` (one of ``TEACHERS``; ``threads``
-    and ``precision`` for irodori-cpu): wav48/ as the teacher gave it, wav24/ for training and manifest.jsonl, one row
-    per clip. Clips already in the manifest are kept."""
+    and ``precision`` for irodori-cpu, ``url`` for irodori-engine): wav48/ as the teacher gave it, wav24/ for training
+    and manifest.jsonl, one row per clip. Clips already in the manifest are kept."""
     import soundfile as sf
     folder = Path(folder)
     (folder / "wav48").mkdir(parents=True, exist_ok=True)
@@ -157,8 +215,13 @@ def speak(jobs, voice_files, folder, log=print, teacher="speech.cpp", threads=No
     if not jobs:
         return manifest
     voices = sorted({job["voice_id"] for job in jobs})
-    command, name = worker_command(teacher, [a for v in voices for a in ("--add-voice", f"{v}={voice_files[v]}")], threads, precision)
-    with Worker(command) as worker, \
+    if teacher == "irodori-engine":
+        worker = EngineWorker(url, {v: voice_files[v] for v in voices})
+        name = f"irodori-engine {worker.version} at {worker.url}"
+    else:
+        command, name = worker_command(teacher, [a for v in voices for a in ("--add-voice", f"{v}={voice_files[v]}")], threads, precision)
+        worker = Worker(command)
+    with worker, \
             manifest.open("a", encoding="utf-8") as stream:
         for number, job in enumerate(jobs, 1):
             samples, end = worker.request({"type": "synthesize", "text": job["text"], "voice": job["voice_id"], "seed": job["seed"]})

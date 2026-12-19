@@ -95,8 +95,10 @@ def main(argv=None):
     parser.add_argument("--stop-after", choices=STEPS)
     parser.add_argument("--modal", action="store_true", help="run the steps on Modal instead of this computer")
     parser.add_argument("--teacher", choices=TEACHERS, default="speech.cpp",
-                        help="the teacher on this computer: Irodori-TTS v4.1-Small with speech.cpp on the GPU, or "
-                        "Irodori-TTS v5-Small-MF at 4 steps with irodori-cpu on the CPU")
+                        help="the teacher on this computer: Irodori-TTS v4.1-Small with speech.cpp on the GPU, "
+                        "Irodori-TTS v5-Small-MF at 4 steps with irodori-cpu on the CPU, or an Irodori-TTS engine with "
+                        "VOICEVOX's HTTP API and the irodori_* fields (irodori-engine, at --teacher-url)")
+    parser.add_argument("--teacher-url", help="the irodori-engine teacher's address (default http://127.0.0.1:50022)")
     parser.add_argument("--teacher-threads", type=int, help="irodori-cpu's threads (default: every CPU the "
                         "system reports; fewer run faster when the CPU time is capped below that)")
     parser.add_argument("--teacher-precision", choices=PRECISIONS, help="irodori-cpu's precision (default f32, the "
@@ -108,12 +110,14 @@ def main(argv=None):
         parser.error("--modal runs the official Irodori-TTS on Modal; --teacher is for this computer")
     if (args.teacher_threads is not None or args.teacher_precision) and args.teacher != "irodori-cpu":
         parser.error("--teacher-threads and --teacher-precision are for --teacher irodori-cpu")
+    if args.teacher_url and args.teacher != "irodori-engine":
+        parser.error("--teacher-url is for --teacher irodori-engine")
     if args.modal:
         from .modal.app import add_voice_on_modal
         add_voice_on_modal(args)
     else:
         add_voice(args, Local(args.yomi, args.yomi_words, teacher=args.teacher, threads=args.teacher_threads,
-                              precision=args.teacher_precision or "f32"))
+                              precision=args.teacher_precision or "f32", url=args.teacher_url))
 
 
 def voice_identity(card, voice):

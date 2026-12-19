@@ -1,3 +1,66 @@
+# このフォークについて / About this fork
+
+**日本語** · [English](#english)
+
+[simulacra-inc/chibi-tts](https://github.com/simulacra-inc/chibi-tts)（de4db62）のフォークです。`add-voice` で声を足すのを、NVIDIA の GPU で速くする直しを足しました。
+手元（Windows 11・RTX 3090・i9-14900K）で 1 声を約 20 分で足しています。元の作りでは、教師（Irodori-TTS）と位置合わせを CPU で動かします。
+
+### 足したもの
+- **教師 `--teacher irodori-engine`**: GPU で Irodori-TTS を動かす HTTP のエンジンに、教師の文を 1 文ずつ頼みます。エンジンは VOICEVOX 互換の API に irodori_* の項目を足したものです
+  （`GET /version`・`GET /speakers`・`POST /synthesis?speaker=<id>` に `irodori_text`・`irodori_seed`・`irodori_reference_audio`〔`dataUrl` と `name`〕を JSON で送り、WAV が返るもの）。
+  URL は `--teacher-url`（既定 `http://127.0.0.1:50022`）、話者の番号は `/speakers` の最初のもの、参照音声（`--reference`）は 1 本です。
+- **位置合わせを GPU で**: 学習の前に音素の聞き取りで音と読みを合わせる段を、GPU があれば GPU で動かします（確かめの段と同じ）。1,390 本で、CPU なら約 9 分（500 本に 3 分強の速さ）のところが 65 秒になりました。
+
+### CUDA 版の PyTorch の入れ方
+`uv sync` が入れる PyTorch は CPU 版です。データを作る部品を入れたあと、PyTorch だけを CUDA 版に入れ替えます（例 CUDA 13.2）。
+
+```
+uv sync --extra data
+uv pip install --python .venv\Scripts\python.exe --index-url https://download.pytorch.org/whl/cu132 --no-deps --reinstall "torch==2.15.0+cu132"
+```
+
+入れ替えたあとに `uv sync`・`uv run` をすると CPU 版に戻ります。`.venv\Scripts\chibi-tts.exe` と `.venv\Scripts\python.exe` を直接使ってください。
+
+### 例
+
+```
+set OMP_NUM_THREADS=4
+set MKL_NUM_THREADS=4
+.venv\Scripts\chibi-tts.exe add-voice --voice lumina --reference lumina.wav --base base --work work\lumina ^
+    --yomi models\chibi-yomi --yomi-words models\chibi-yomi\words.tsv --teacher irodori-engine
+```
+
+`OMP_NUM_THREADS=4` は学習中の CPU を抑えるためです（PyTorch のスレッドが空回りして全体の 46% を使っていたのが 9% になり、速さはほぼ同じでした）。
+
+### 時間の目安（1 声。RTX 3090・教師は Irodori-TTS v5 の 20 手）
+| 段 | 時間 |
+|---|---|
+| 教師の音（748 文） | 約 8 分 |
+| 確かめ・ピッチの取り出し | 約 1 分半 |
+| 位置合わせ（約 1,390 本） | 約 1 分 |
+| 学習（1,000 手・2.9〜3.0 手／秒） | 約 6 分 |
+
+作った声を、Windows で Python なしに鳴らすには、[willailora/chibi-runtime](https://github.com/willailora/chibi-runtime) の `chibi-tts-server` を使えます（GGUF への変換の仕方もそちらにあります）。
+無保証です。コードの利用条件は元のまま（Apache License 2.0）です。
+
+<a id="english"></a>
+**English**
+
+A fork of [simulacra-inc/chibi-tts](https://github.com/simulacra-inc/chibi-tts) (de4db62) that makes `add-voice` fast on an NVIDIA GPU. Here (Windows 11, RTX 3090, i9-14900K) a voice takes about 20 minutes.
+
+- **Teacher `--teacher irodori-engine`**: asks an HTTP engine that runs Irodori-TTS on the GPU for each sentence. The engine answers VOICEVOX's API with the irodori_* fields
+  (`GET /version`, `GET /speakers`, and `POST /synthesis?speaker=<id>` with JSON `irodori_text`, `irodori_seed` and `irodori_reference_audio` {`dataUrl`, `name`}, answered with a WAV).
+  `--teacher-url` gives its URL (default `http://127.0.0.1:50022`); the speaker is the first style of `/speakers`; `--reference` takes one recording.
+- **Alignment on the GPU**: the phoneme recognizer that aligns the clips runs on the GPU when there is one, as the check does (1,390 clips: about 9 minutes on the CPU, at 500 in a little over 3, against 65 seconds on the GPU).
+- **CUDA PyTorch**: after `uv sync --extra data`, replace torch with `uv pip install --python .venv\Scripts\python.exe --index-url https://download.pytorch.org/whl/cu132 --no-deps --reinstall "torch==2.15.0+cu132"`.
+  `uv sync` or `uv run` afterwards brings the CPU build back; run `.venv\Scripts\chibi-tts.exe` directly.
+- `OMP_NUM_THREADS=4` kept the CPU at 9% instead of 46% during training at the same speed.
+- Times for one voice: the teacher's 748 sentences about 8 minutes, checks and pitch about 1.5, alignment about 1, training (1,000 steps, 2.9 to 3.0 a second) about 6.
+
+To speak the voices on Windows without Python, see `chibi-tts-server` in [willailora/chibi-runtime](https://github.com/willailora/chibi-runtime). No warranty; the code stays under the Apache License 2.0.
+
+---
+
 <p align="center"><img src="assets/banner.png" alt="chibi-tts" width="768"></p>
 
 <p align="center">A small Japanese speech synthesizer: text in, 24 kHz speech out, with chibi-yomi deciding the readings and accents.</p>
